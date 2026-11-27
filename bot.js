@@ -638,6 +638,15 @@ const commands = [
         .setName("new_name")
         .setDescription("Rename the key (4-64 chars: letters, numbers, - and _)")
         .setRequired(false)
+    ),
+  new SlashCommandBuilder()
+    .setName("infoprem")
+    .setDescription("List all Premium keys: Discord name, HWID, duration, key (admin only)")
+    .addBooleanOption((option) =>
+      option
+        .setName("expired")
+        .setDescription("Also include expired keys (default: active only)")
+        .setRequired(false)
     )
 ].map((command) => command.toJSON());
 
@@ -727,7 +736,8 @@ client.on("interactionCreate", async (interaction) => {
             "`/keyprem` — Generate a Premium key & give the role (admin)",
             "`/freekey` — Generate a Free key, no role (admin)",
             "`/giveaway` — Start a key giveaway (admin)",
-            "`/editkey` — View/edit a key: time, HWID limit, name (admin)"
+            "`/editkey` — View/edit a key: time, HWID limit, name (admin)",
+            "`/infoprem` — List all Premium keys with owner, HWID & duration (admin)"
           ].join("\n"),
           flags: MessageFlags.Ephemeral
         });
@@ -1160,6 +1170,100 @@ client.on("interactionCreate", async (interaction) => {
               ...info
             ].join("\n")
       );
+    }
+
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "infoprem"
+    ) {
+      if (!isAdmin(interaction)) {
+        return interaction.reply({
+          content: "You don't have permission to use this command.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+      const includeExpired = interaction.options.getBoolean("expired") ?? false;
+      const filter = { type: "premium" };
+      if (!includeExpired) filter.expiresAt = { $gt: new Date() };
+
+      const docs = await Key.find(filter).sort({ createdAt: -1 }).lean();
+      if (!docs.length) {
+        return interaction.editReply(
+          includeExpired ? "No Premium keys found." : "No active Premium keys found."
+        );
+      }
+
+      const blocks = docs.map((k, i) => {
+        const discordId =
+          typeof k.clientId === "string" && k.clientId.startsWith("discord:")
+            ? k.clientId.slice(8)
+            : null;
+        const owner = `${k.ownerName || "Unknown"}${discordId ? ` (<@${discordId}>)` : ""}`;
+
+        const exp = k.expiresAt ? new Date(k.expiresAt) : null;
+        const isLifetime = exp && exp.getFullYear() >= 2099;
+        const expired = exp && exp.getTime() <= Date.now();
+        const durationLabel = isLifetime
+          ? "Lifetime"
+          : k.plan || (k.durationHours ? `${k.durationHours}h` : "-");
+        const expText = isLifetime
+          ? "Never"
+          : exp
+          ? `<t:${Math.floor(exp.getTime() / 1000)}:R>`
+          : "Unknown";
+
+        const hwids = [
+          ...new Set([...(k.hwids || []), ...(k.hwid ? [k.hwid] : [])])
+        ];
+        const shown = hwids.slice(0, 5).map((h) => `\`${h}\``);
+        if (hwids.length > 5) shown.push(`+${hwids.length - 5} more`);
+        const hwidText = shown.length ? shown.join("\n") : "`(not linked yet)`";
+
+        return [
+          `**${i + 1}. ${owner}**${expired ? " 🔴 Expired" : ""}`,
+          `Key: \`${k.keyString}\``,
+          `Duration: ${durationLabel} • Expires: ${expText}`,
+          `HWID (${hwids.length}/${formatDevices(k.maxDevices ?? 1)}):\n${hwidText}`
+        ].join("\n");
+      });
+
+      // One embed per message (Discord caps total embed text at 6000 per message)
+      const pages = [];
+      let cur = "";
+      for (const b of blocks) {
+        const next = cur ? `${cur}\n\n${b}` : b;
+        if (next.length > 3500) {
+          pages.push(cur);
+          cur = b;
+        } else {
+          cur = next;
+        }
+      }
+      if (cur) pages.push(cur);
+
+      const limited = pages.slice(0, 20);
+      for (let i = 0; i < limited.length; i++) {
+        const embed = new EmbedBuilder()
+          .setColor(0x22c55e)
+          .setTitle(
+            i === 0
+              ? `BOKHUB Premium Keys (${docs.length})`
+              : `Premium Keys — page ${i + 1}/${limited.length}`
+          )
+          .setDescription(limited[i])
+          .setFooter({ text: "Admin only • Do not share these keys." });
+
+        if (i === 0) await interaction.editReply({ embeds: [embed] });
+        else
+          await interaction.followUp({
+            embeds: [embed],
+            flags: MessageFlags.Ephemeral
+          });
+      }
+      return;
     }
 
     if (interaction.isButton()) {
