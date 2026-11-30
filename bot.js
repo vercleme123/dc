@@ -14,6 +14,10 @@ const {
 } = require("discord.js");
 const mongoose = require("mongoose");
 const crypto = require("crypto");
+const os = require("os");
+
+// Printed in logs so you can tell which machine/process handled a command
+const INSTANCE = `${os.hostname()}:${process.pid}`;
 
 // =====================
 // ENV CONFIG
@@ -119,13 +123,25 @@ const Giveaway =
 // =====================
 const UNIT_MS = {
   m: 60 * 1000,
-  min: 60 * 1000,
   h: 60 * 60 * 1000,
   d: 24 * 60 * 60 * 1000,
   w: 7 * 24 * 60 * 60 * 1000,
   mo: 30 * 24 * 60 * 60 * 1000,
   y: 365 * 24 * 60 * 60 * 1000
 };
+
+// Accepted unit spellings (English + Indonesian), mapped to the short unit.
+// "m" means MINUTES. Use "mo" or "bulan" for months.
+const UNIT_ALIASES = new Map(
+  Object.entries({
+    m: ["m", "min", "mins", "minute", "minutes", "menit"],
+    h: ["h", "hr", "hrs", "hour", "hours", "jam"],
+    d: ["d", "day", "days", "hari"],
+    w: ["w", "week", "weeks", "minggu"],
+    mo: ["mo", "month", "months", "bulan", "bln"],
+    y: ["y", "year", "years", "tahun"]
+  }).flatMap(([unit, names]) => names.map((name) => [name, unit]))
+);
 
 /**
  * Parses free-form duration input.
@@ -137,16 +153,16 @@ function parseDuration(input) {
   const raw = String(input || "").trim().toLowerCase();
   if (!raw) return null;
 
-  if (["lifetime", "life", "permanent", "perm", "forever"].includes(raw)) {
+  if (["lifetime", "life", "permanent", "permanen", "perm", "forever"].includes(raw)) {
     return { lifetime: true, ms: null, label: "Lifetime", plan: "lifetime" };
   }
 
-  const match = raw.match(/^(\d+(?:\.\d+)?)\s*(mo|min|m|h|d|w|y)?$/);
+  const match = raw.match(/^(\d+(?:[.,]\d+)?)\s*([a-z]+)?$/);
   if (!match) return null;
 
-  const amount = parseFloat(match[1]);
-  const unit = match[2] || "d";
-  if (!(amount > 0)) return null;
+  const amount = parseFloat(match[1].replace(",", "."));
+  const unit = match[2] ? UNIT_ALIASES.get(match[2]) : "d";
+  if (!unit || !(amount > 0)) return null;
 
   const ms = amount * UNIT_MS[unit];
   if (Date.now() + ms >= LIFETIME_DATE.getTime()) {
@@ -155,7 +171,6 @@ function parseDuration(input) {
 
   const names = {
     m: "minute(s)",
-    min: "minute(s)",
     h: "hour(s)",
     d: "day(s)",
     w: "week(s)",
@@ -546,7 +561,7 @@ const commands = [
     .addStringOption((option) =>
       option
         .setName("duration")
-        .setDescription("Any duration: 6h, 1d, 7d, 30d — or 'lifetime'")
+        .setDescription("6h, 1d, 7d, 1mo or lifetime (30m = 30 minutes)")
         .setRequired(true)
     )
     .addIntegerOption((option) =>
@@ -666,8 +681,21 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
 
+// Without these, one failed reply or a network hiccup can crash the whole bot
+client.on("error", (err) => console.error(`[${INSTANCE}] Client error:`, err));
+process.on("unhandledRejection", (err) =>
+  console.error(`[${INSTANCE}] Unhandled rejection:`, err)
+);
+mongoose.connection.on("disconnected", () =>
+  console.warn(`[${INSTANCE}] MongoDB disconnected.`)
+);
+mongoose.connection.on("reconnected", () =>
+  console.log(`[${INSTANCE}] MongoDB reconnected.`)
+);
+
 client.once("clientReady", () => {
-  console.log(`Bot online as ${client.user.tag}`);
+  console.log(`Bot online as ${client.user.tag} [${INSTANCE}]`);
+  console.log(`Database: ${mongoose.connection.name}`);
   checkGiveaways();
   setInterval(checkGiveaways, 15 * 1000);
 });
@@ -883,6 +911,9 @@ client.on("interactionCreate", async (interaction) => {
         maxDevices,
         target
       });
+      console.log(
+        `[${INSTANCE}] Free key created for ${target.username} (${duration.label})`
+      );
 
       let dmSent = !target.bot;
       if (dmSent) {
@@ -1400,8 +1431,18 @@ client.on("interactionCreate", async (interaction) => {
       }
     }
   } catch (error) {
-    console.error("Interaction error:", error);
-    const message = "Something went wrong. Check the bot logs and database connection.";
+    // 10062 = Unknown interaction, 40060 = already acknowledged.
+    // Usually a second bot instance with the same token answered first,
+    // or this instance replied later than Discord's 3 second limit.
+    if (error?.code === 10062 || error?.code === 40060) {
+      console.warn(
+        `[${INSTANCE}] Interaction ${interaction.commandName || interaction.customId} failed (code ${error.code}). ` +
+          "Check that only ONE bot instance is running with this token."
+      );
+      return;
+    }
+    console.error(`[${INSTANCE}] Interaction error:`, error);
+    const message = `Something went wrong (${error?.code || error?.name || "unknown"}). Check the bot logs and database connection.`;
     if (interaction.deferred || interaction.replied) {
       await interaction.editReply(message).catch(() => {});
     } else {
