@@ -31,7 +31,6 @@ const BACKEND_URL = (
 ).replace(/\/$/, "");
 const PREMIUM_ROLE_ID = (process.env.PREMIUM_ROLE_ID || "").trim();
 const FREE_KEY_URL = (process.env.FREE_KEY_URL || "").trim();
-
 const ADMIN_USER_IDS = (process.env.DISCORD_ADMIN_IDS || "")
   .split(",")
   .map((x) => x.trim())
@@ -64,6 +63,7 @@ const LIFETIME_DATE = new Date("2099-12-31T23:59:59.999Z");
 const keySchema = new mongoose.Schema(
   {
     keyString: { type: String, required: true, unique: true, trim: true },
+    // FIX: enum tanpa spasi agar cocok dengan "free"/"premium" yang dipakai bot & backend
     type: { type: String, enum: ["free", "premium"], default: "free" },
     source: {
       type: String,
@@ -74,11 +74,9 @@ const keySchema = new mongoose.Schema(
     checkpointsRequired: { type: Number, default: 0 },
     checkpointsCompleted: { type: Number, default: 0 },
     expiresAt: { type: Date, required: true },
-
     plan: { type: String, default: null },
     ownerName: { type: String, default: null },
     hwidResetAt: { type: Date, default: null },
-
     clientId: { type: String, default: null },
     hwid: { type: String, default: null },
     hwids: { type: [String], default: [] },
@@ -94,7 +92,6 @@ const keySchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
-
 const Key = mongoose.models.Key || mongoose.model("Key", keySchema);
 
 // Giveaways are stored in their own collection (does not affect the backend)
@@ -114,7 +111,6 @@ const giveawaySchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
-
 const Giveaway =
   mongoose.models.Giveaway || mongoose.model("Giveaway", giveawaySchema);
 
@@ -379,9 +375,9 @@ function buildPriceEmbed() {
     .setTitle("BOKHUB PREMIUM KEY — ALL GAMES")
     .setDescription(
       [
-        "**7 Days** — $1.00",
-        "**30 Days** — $2.50",
-        "**Lifetime** — $5.00",
+        "7 Days — $1.00",
+        "30 Days — $2.50",
+        "Lifetime — $5.00",
         "",
         "Contact an admin to purchase and activate."
       ].join("\n")
@@ -396,9 +392,7 @@ function buildGiveawayEmbed(g, entries) {
     .setTitle("🎉 BOKHUB Giveaway")
     .setDescription(
       [
-        `**Prize:** ${typeLabel(g.keyType)} Key — ${
-          duration ? duration.label : g.durationInput
-        }`,
+        `**Prize:** ${typeLabel(g.keyType)} Key — ${duration ? duration.label : g.durationInput}`,
         `**HWID limit:** ${formatDevices(g.maxDevices)}`,
         `**Winners:** ${g.winnersCount}`,
         `**Entries:** ${entries}`,
@@ -446,8 +440,8 @@ function buildPanelMessage() {
     .setTitle("BOKHUB Control Panel")
     .setDescription(
       [
-        "**Price** shows the Premium plans, **Get Script** shows the loader, **Get Role** gives your Premium role.",
-        "**Reset HWID** unlocks your key for a new device, **Get Stats** shows your keys and time left.",
+        "💰 Price shows the Premium plans, 📜 Get Script shows the loader, 👤 Get Role gives your Premium role.",
+        "⚙️ Reset HWID unlocks your key for a new device, 📊 Get Stats shows your keys and time left.",
         "",
         "**BOKHUB Script — Supported Games**",
         ...GAMES.map((g) => `${g.working ? "🟢" : "🔴"} ${g.name}`),
@@ -489,7 +483,6 @@ function buildPanelMessage() {
   );
 
   const rows = [row1];
-
   if (FREE_KEY_URL) {
     rows.push(
       new ActionRowBuilder().addComponents(
@@ -501,7 +494,6 @@ function buildPanelMessage() {
       )
     );
   }
-
   return { embeds: [embed], components: rows };
 }
 
@@ -512,18 +504,23 @@ const commands = [
   new SlashCommandBuilder()
     .setName("panel")
     .setDescription("Send the BOKHUB Control Panel (admin only)"),
+
   new SlashCommandBuilder()
     .setName("getscript")
     .setDescription("Show the Roblox script loader"),
+
   new SlashCommandBuilder()
     .setName("reset")
     .setDescription("Open the HWID reset page"),
+
   new SlashCommandBuilder()
     .setName("price")
     .setDescription("View BOKHUB Premium Key prices"),
+
   new SlashCommandBuilder()
     .setName("help")
     .setDescription("View the list of bot commands"),
+
   new SlashCommandBuilder()
     .setName("keyprem")
     .setDescription("Generate a Premium Key and give the role (admin only)")
@@ -549,6 +546,7 @@ const commands = [
         .setMinValue(0)
         .setMaxValue(9999)
     ),
+
   new SlashCommandBuilder()
     .setName("freekey")
     .setDescription("Generate a Free Key (no role is given) (admin only)")
@@ -572,6 +570,7 @@ const commands = [
         .setMinValue(0)
         .setMaxValue(9999)
     ),
+
   new SlashCommandBuilder()
     .setName("giveaway")
     .setDescription("Start a key giveaway (admin only)")
@@ -581,6 +580,7 @@ const commands = [
         .setDescription("Key type to give away")
         .setRequired(true)
         .addChoices(
+          // FIX: value tanpa spasi agar cocok dengan enum schema & pengecekan panel
           { name: "Premium Key", value: "premium" },
           { name: "Free Key", value: "free" }
         )
@@ -613,6 +613,7 @@ const commands = [
         .setMinValue(0)
         .setMaxValue(9999)
     ),
+
   new SlashCommandBuilder()
     .setName("editkey")
     .setDescription("View or edit a key: time, HWID limit, name (admin only)")
@@ -654,6 +655,7 @@ const commands = [
         .setDescription("Rename the key (4-64 chars: letters, numbers, - and _)")
         .setRequired(false)
     ),
+
   new SlashCommandBuilder()
     .setName("infoprem")
     .setDescription("List all Premium keys: Discord name, HWID, duration, key (admin only)")
@@ -717,7 +719,6 @@ client.on("interactionCreate", async (interaction) => {
             flags: MessageFlags.Ephemeral
           });
         }
-
         await interaction.reply({
           content: "Panel sent successfully.",
           flags: MessageFlags.Ephemeral
@@ -734,7 +735,6 @@ client.on("interactionCreate", async (interaction) => {
           )
           .addFields({ name: "Loader", value: `\`\`\`lua\n${LOADER}\n\`\`\`` })
           .setFooter({ text: "Use an active Premium Key." });
-
         return interaction.reply({
           embeds: [embed],
           flags: MessageFlags.Ephemeral
@@ -763,7 +763,7 @@ client.on("interactionCreate", async (interaction) => {
             "`/help` — List of commands",
             "`/keyprem` — Generate a Premium key & give the role (admin)",
             "`/freekey` — Generate a Free key, no role (admin)",
-            "`/giveaway` — Start a key giveaway (admin)",
+            "`/giveaway` — Start a key giveaway, key only, no role (admin)",
             "`/editkey` — View/edit a key: time, HWID limit, name (admin)",
             "`/infoprem` — List all Premium keys with owner, HWID & duration (admin)"
           ].join("\n"),
@@ -778,14 +778,12 @@ client.on("interactionCreate", async (interaction) => {
             flags: MessageFlags.Ephemeral
           });
         }
-
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
         const durationInput = interaction.options.getString("duration", true);
         const hwidInput = interaction.options.getInteger("hwid", true);
         const target = interaction.options.getUser("user", true);
         const targetMember = interaction.options.getMember("user");
-
         const duration = parseDuration(durationInput);
         if (!duration) {
           return interaction.editReply(
@@ -800,7 +798,6 @@ client.on("interactionCreate", async (interaction) => {
         const durationHours = duration.lifetime
           ? 0
           : Math.max(1, Math.round(duration.ms / (60 * 60 * 1000)));
-
         const keyString = makeKey();
 
         const keyDoc = new Key({
@@ -818,10 +815,9 @@ client.on("interactionCreate", async (interaction) => {
           hwids: [],
           maxDevices
         });
-
         await keyDoc.save();
 
-        // Give the role immediately
+        // /keyprem TETAP memberikan role langsung
         const roleResult = await grantPremiumRole(
           interaction.guild,
           target.id,
@@ -875,7 +871,6 @@ client.on("interactionCreate", async (interaction) => {
             ? "The key was sent via DM."
             : "The member's DMs are closed (or the target is a bot); send the key manually."
         ].join("\n");
-
         return interaction.editReply(result);
       }
     }
@@ -890,7 +885,6 @@ client.on("interactionCreate", async (interaction) => {
           flags: MessageFlags.Ephemeral
         });
       }
-
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
       const target = interaction.options.getUser("user", true);
@@ -965,7 +959,6 @@ client.on("interactionCreate", async (interaction) => {
           flags: MessageFlags.Ephemeral
         });
       }
-
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
       const keyType = interaction.options.getString("type", true);
@@ -1004,7 +997,6 @@ client.on("interactionCreate", async (interaction) => {
         },
         0
       );
-
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
           .setCustomId("giveaway_enter")
@@ -1031,7 +1023,7 @@ client.on("interactionCreate", async (interaction) => {
       });
 
       return interaction.editReply(
-        `Giveaway started! It ends <t:${endsUnix}:R>. Winners get their key via DM automatically.`
+        `Giveaway started! It ends <t:${endsUnix}:R>. Winners get their key via DM automatically (no role is given).`
       );
     }
 
@@ -1045,7 +1037,6 @@ client.on("interactionCreate", async (interaction) => {
           flags: MessageFlags.Ephemeral
         });
       }
-
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
       const keyInput = interaction.options.getString("key", true).trim();
@@ -1092,7 +1083,6 @@ client.on("interactionCreate", async (interaction) => {
           );
         }
       }
-
       if (addInput) {
         const d = parseDuration(addInput);
         if (!d || d.lifetime) {
@@ -1213,14 +1203,13 @@ client.on("interactionCreate", async (interaction) => {
           flags: MessageFlags.Ephemeral
         });
       }
-
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
       const includeExpired = interaction.options.getBoolean("expired") ?? false;
       const filter = { type: "premium" };
       if (!includeExpired) filter.expiresAt = { $gt: new Date() };
-
       const docs = await Key.find(filter).sort({ createdAt: -1 }).lean();
+
       if (!docs.length) {
         return interaction.editReply(
           includeExpired ? "No Premium keys found." : "No active Premium keys found."
@@ -1233,7 +1222,6 @@ client.on("interactionCreate", async (interaction) => {
             ? k.clientId.slice(8)
             : null;
         const owner = `${k.ownerName || "Unknown"}${discordId ? ` (<@${discordId}>)` : ""}`;
-
         const exp = k.expiresAt ? new Date(k.expiresAt) : null;
         const isLifetime = exp && exp.getFullYear() >= 2099;
         const expired = exp && exp.getTime() <= Date.now();
@@ -1245,14 +1233,12 @@ client.on("interactionCreate", async (interaction) => {
           : exp
           ? `<t:${Math.floor(exp.getTime() / 1000)}:R>`
           : "Unknown";
-
         const hwids = [
           ...new Set([...(k.hwids || []), ...(k.hwid ? [k.hwid] : [])])
         ];
         const shown = hwids.slice(0, 5).map((h) => `\`${h}\``);
         if (hwids.length > 5) shown.push(`+${hwids.length - 5} more`);
         const hwidText = shown.length ? shown.join("\n") : "`(not linked yet)`";
-
         return [
           `**${i + 1}. ${owner}**${expired ? " 🔴 Expired" : ""}`,
           `Key: \`${k.keyString}\``,
@@ -1286,7 +1272,6 @@ client.on("interactionCreate", async (interaction) => {
           )
           .setDescription(limited[i])
           .setFooter({ text: "Admin only • Do not share these keys." });
-
         if (i === 0) await interaction.editReply({ embeds: [embed] });
         else
           await interaction.followUp({
@@ -1346,7 +1331,6 @@ client.on("interactionCreate", async (interaction) => {
           .setColor(0x8b5cf6)
           .setTitle("BOKHUB | Script Loader")
           .addFields({ name: "Loader", value: `\`\`\`lua\n${LOADER}\n\`\`\`` });
-
         return interaction.reply({
           embeds: [embed],
           flags: MessageFlags.Ephemeral
@@ -1360,13 +1344,11 @@ client.on("interactionCreate", async (interaction) => {
             flags: MessageFlags.Ephemeral
           });
         }
-
         const activeKey = await Key.findOne({
           clientId: `discord:${interaction.user.id}`,
           type: "premium",
           expiresAt: { $gt: new Date() }
         });
-
         if (!activeKey) {
           return interaction.reply({
             content:
@@ -1374,14 +1356,12 @@ client.on("interactionCreate", async (interaction) => {
             flags: MessageFlags.Ephemeral
           });
         }
-
         const roleResult = await grantPremiumRole(
           interaction.guild,
           interaction.user.id,
           PREMIUM_ROLE_ID,
           interaction.member
         );
-
         return interaction.reply({
           content: roleResult.reason,
           flags: MessageFlags.Ephemeral
@@ -1399,14 +1379,12 @@ client.on("interactionCreate", async (interaction) => {
         const keys = await Key.find({
           clientId: `discord:${interaction.user.id}`
         });
-
         if (!keys.length) {
           return interaction.reply({
             content: "No keys are linked to your Discord account.",
             flags: MessageFlags.Ephemeral
           });
         }
-
         const lines = keys.map((k) => {
           const expText =
             k.expiresAt && new Date(k.expiresAt).getFullYear() >= 2099
@@ -1423,7 +1401,6 @@ client.on("interactionCreate", async (interaction) => {
             k.maxDevices ?? 1
           )}`;
         });
-
         return interaction.reply({
           content: `**Your Key Stats**\n${lines.join("\n")}`,
           flags: MessageFlags.Ephemeral
@@ -1436,7 +1413,7 @@ client.on("interactionCreate", async (interaction) => {
     // or this instance replied later than Discord's 3 second limit.
     if (error?.code === 10062 || error?.code === 40060) {
       console.warn(
-        `[${INSTANCE}] Interaction ${interaction.commandName || interaction.customId} failed (code ${error.code}). ` +
+        `[${INSTANCE}] Interaction ${interaction.commandName || interaction.customId} failed (code ${error.code}).` +
           "Check that only ONE bot instance is running with this token."
       );
       return;
@@ -1470,7 +1447,6 @@ async function endGiveaway(g) {
     const message = channel
       ? await channel.messages.fetch(claimed.messageId).catch(() => null)
       : null;
-    const guild = await client.guilds.fetch(claimed.guildId).catch(() => null);
 
     // Pick random winners
     const pool = [...claimed.entrants];
@@ -1481,11 +1457,9 @@ async function endGiveaway(g) {
 
     const delivered = [];
     const dmFailed = [];
-
     for (const id of winnerIds) {
       const user = await client.users.fetch(id).catch(() => null);
       if (!user || !duration) continue;
-
       const { keyString, expiresAt } = await createKeyDoc({
         type: claimed.keyType,
         duration,
@@ -1493,9 +1467,8 @@ async function endGiveaway(g) {
         target: user
       });
 
-      if (claimed.keyType === "premium") {
-        await grantPremiumRole(guild, id, PREMIUM_ROLE_ID);
-      }
+      // FIX: Giveaway TIDAK memberikan role Premium — pemenang hanya dapat key via DM.
+      // Role hanya diberikan lewat /keyprem atau tombol "Get Role" di panel.
 
       try {
         await user.send({
@@ -1542,6 +1515,7 @@ async function endGiveaway(g) {
           .setStyle(ButtonStyle.Secondary)
           .setDisabled(true)
       );
+
       await message
         .edit({ embeds: [endedEmbed], components: [disabledRow] })
         .catch(() => {});
