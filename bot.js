@@ -31,6 +31,9 @@ const BACKEND_URL = (
 ).replace(/\/$/, "");
 const PREMIUM_ROLE_ID = (process.env.PREMIUM_ROLE_ID || "").trim();
 const FREE_KEY_URL = (process.env.FREE_KEY_URL || "").trim();
+const PAYPAL_EMAIL = (
+  process.env.PAYPAL_EMAIL || "azkafajril015@gmail.com"
+).trim();
 const ADMIN_USER_IDS = (process.env.DISCORD_ADMIN_IDS || "")
   .split(",")
   .map((x) => x.trim())
@@ -383,6 +386,52 @@ function buildPriceEmbed() {
     );
 }
 
+// Payment methods embed (used by /payment and the panel's Payment button)
+function buildPaymentEmbed() {
+  return new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setTitle("💳 PAYMENT METHODS")
+    .addFields(
+      {
+        name: "🅿️ PayPal",
+        value: [
+          `• Email: ${PAYPAL_EMAIL}`,
+          "• ⚠️ Must be sent via **Friends & Family**! If not sent as Friends & Family (and fees/tax apply), the key will not be provided unless you cover the tax/fee."
+        ].join("\n")
+      },
+      {
+        name: "🪙 Crypto",
+        value: [
+          "• Accepted: **LTC** (Litecoin) & **SOL** (Solana)",
+          "• DM or open a ticket to request the latest wallet address."
+        ].join("\n")
+      },
+      {
+        name: "🇮🇩 Indonesian E-Wallets (DANA / GoPay / ShopeePay)",
+        value: [
+          "• Accepted: **DANA**, **GoPay**, & **ShopeePay**",
+          "• DM or open a ticket to request the payment number / QR code (confirm IDR rate & any transfer/admin fee first)."
+        ].join("\n")
+      },
+      {
+        name: "🎁 Gift Cards",
+        value:
+          "• Accepted (please confirm accepted gift card types and amounts before sending)."
+      },
+      {
+        name: "🛡️ Security Warning",
+        value:
+          "• Do **NOT** transfer or send payment to any other email, wallet address, account, or person besides the official details above/confirmed directly by me. I am not responsible for payments sent elsewhere."
+      },
+      {
+        name: "📌 Note",
+        value:
+          "• Send your payment proof (screenshot + transaction ID / TX hash) after paying so your key can be delivered faster."
+      }
+    )
+    .setFooter({ text: "BOKHUB · Payment" });
+}
+
 function buildGiveawayEmbed(g, entries) {
   const duration = parseDuration(g.durationInput);
   const endsUnix = Math.floor(new Date(g.endsAt).getTime() / 1000);
@@ -439,7 +488,7 @@ function buildPanelMessage() {
     .setTitle("BOKHUB Control Panel")
     .setDescription(
       [
-        "💰 Price shows the Premium plans, 📜 Get Script shows the loader, 👤 Get Role gives your Premium role.",
+        "💰 Price shows the Premium plans, 💳 Payment shows how to pay, 📜 Get Script shows the loader, 👤 Get Role gives your Premium role.",
         "⚙️ Reset HWID unlocks your key for a new device, 📊 Get Stats shows your keys and time left.",
         "",
         "**BOKHUB Script — Supported Games**",
@@ -481,19 +530,178 @@ function buildPanelMessage() {
       .setStyle(ButtonStyle.Secondary)
   );
 
-  const rows = [row1];
+  // Second row: Payment button (+ free key link if configured)
+  const row2 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId("panel_payment")
+      .setLabel("Payment")
+      .setEmoji("💳")
+      .setStyle(ButtonStyle.Primary)
+  );
   if (FREE_KEY_URL) {
-    rows.push(
-      new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setLabel("Get a free key")
-          .setEmoji("🌐")
-          .setStyle(ButtonStyle.Link)
-          .setURL(FREE_KEY_URL)
-      )
+    row2.addComponents(
+      new ButtonBuilder()
+        .setLabel("Get a free key")
+        .setEmoji("🌐")
+        .setStyle(ButtonStyle.Link)
+        .setURL(FREE_KEY_URL)
     );
   }
-  return { embeds: [embed], components: rows };
+
+  return { embeds: [embed], components: [row1, row2] };
+}
+
+// =====================
+// /value : DATA CACHE + LIVE SEARCH
+// =====================
+const VALUES_URL = "https://abovevalues.com/values.json";
+const VALUES_SITE = "https://abovevalues.com/";
+const VALUES_REFRESH_MS = 10 * 60 * 1000; // refresh the cache every 10 minutes
+const NOT_FOUND_VALUE = "__not_found__";
+const NOT_LOADED_VALUE = "__not_loaded__";
+
+const valuesCache = { items: [], byId: new Map(), updated: null };
+let valuesLoading = null;
+
+// Returns true on success. On failure the old cache (if any) stays in use.
+function loadValues() {
+  if (valuesLoading) return valuesLoading;
+  valuesLoading = (async () => {
+    try {
+      const res = await fetch(VALUES_URL, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(15000)
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!Array.isArray(data.items)) throw new Error("Invalid values.json format");
+
+      const items = data.items
+        .filter((i) => i && i.id && i.name)
+        .map((i) => ({
+          ...i,
+          _name: String(i.name).toLowerCase(),
+          _id: String(i.id).toLowerCase(),
+          _category: String(i.category || "").toLowerCase()
+        }));
+
+      valuesCache.items = items;
+      valuesCache.byId = new Map(items.map((i) => [i.id, i]));
+      valuesCache.updated = data.updated || null;
+      console.log(`[${INSTANCE}] values.json loaded: ${items.length} items`);
+      return true;
+    } catch (err) {
+      console.error(`[${INSTANCE}] Failed to load values.json:`, err.message);
+      return false;
+    } finally {
+      valuesLoading = null;
+    }
+  })();
+  return valuesLoading;
+}
+
+function isSubsequence(q, text) {
+  let i = 0;
+  for (const ch of text) if (ch === q[i] && ++i === q.length) return true;
+  return false;
+}
+
+// Lower score = more relevant
+function searchValues(query, limit = 25) {
+  const q = String(query || "").trim().toLowerCase();
+  const items = valuesCache.items;
+
+  if (!q) {
+    return [...items]
+      .sort((a, b) => (b.value || 0) - (a.value || 0))
+      .slice(0, limit);
+  }
+
+  const scored = [];
+  for (const it of items) {
+    let score = null;
+    if (it._name === q) score = 0;
+    else if (it._name.startsWith(q)) score = 1;
+    else if (it._name.split(/[\s\-_']+/).some((w) => w.startsWith(q))) score = 2;
+    else if (it._name.includes(q)) score = 3;
+    else if (it._id.includes(q) || it._category.includes(q)) score = 4;
+    else if (q.length >= 3 && isSubsequence(q, it._name)) score = 5;
+    if (score !== null) scored.push({ it, score });
+  }
+
+  scored.sort(
+    (a, b) =>
+      a.score - b.score ||
+      (b.it.value || 0) - (a.it.value || 0) ||
+      a.it.name.localeCompare(b.it.name)
+  );
+  return scored.slice(0, limit).map((s) => s.it);
+}
+
+const fmtNum = (n) =>
+  typeof n === "number" ? n.toLocaleString("en-US") : "—";
+
+function buildValueEmbed(it) {
+  const hist = Array.isArray(it.history) ? it.history : [];
+  let trend = "—";
+  if (hist.length >= 2) {
+    const last = hist[hist.length - 1];
+    const prev = hist[hist.length - 2];
+    if (prev.v > 0) {
+      const pct = ((last.v - prev.v) / prev.v) * 100;
+      trend = `${pct > 0 ? "📈 +" : pct < 0 ? "📉 " : "➖ "}${pct.toFixed(1)}% (${prev.d} → ${last.d})`;
+    }
+  }
+
+  const m = it.market || {};
+  const fields = [
+    { name: "Value", value: `**${fmtNum(it.value)}** coins`, inline: true },
+    { name: "Demand", value: `${it.demand ?? "—"}/10`, inline: true },
+    { name: "Category", value: it.category || "—", inline: true },
+    { name: "Buy (machines pay)", value: fmtNum(m.buy), inline: true },
+    { name: "Sell (machines charge)", value: fmtNum(m.sell), inline: true },
+    {
+      name: "Range",
+      value: it.range ? `${fmtNum(it.range.low)} – ${fmtNum(it.range.high)}` : "—",
+      inline: true
+    },
+    { name: "Trend", value: trend, inline: false }
+  ];
+
+  if (it.source) {
+    fields.push({ name: "Source", value: String(it.source).slice(0, 1024) });
+  }
+
+  if (it.recipe?.ingredients?.length) {
+    const ing = it.recipe.ingredients
+      .map((r) => `${r.qty}× ${valuesCache.byId.get(r.id)?.name || r.id}`)
+      .join(", ");
+    fields.push({
+      name: `Recipe (${it.recipe.station}${it.recipe.seconds ? `, ${it.recipe.seconds}s` : ""})`,
+      value: ing.slice(0, 1024)
+    });
+  }
+
+  if (it.note) {
+    fields.push({ name: "Note", value: String(it.note).slice(0, 1024) });
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(0xf5b942)
+    .setTitle(`${it.name} — Value`)
+    .addFields(fields)
+    .setFooter({
+      text: `ABOVE Values · updated ${valuesCache.updated || "unknown"}${it.verified ? " · verified" : ""}`
+    });
+
+  if (it.icon) {
+    try {
+      embed.setThumbnail(new URL(it.icon, VALUES_SITE).href);
+    } catch {
+      /* ignore invalid icon path */
+    }
+  }
+  return embed;
 }
 
 // =====================
@@ -503,6 +711,10 @@ const commands = [
   new SlashCommandBuilder()
     .setName("panel")
     .setDescription("Send the BOKHUB Control Panel (admin only)"),
+
+  new SlashCommandBuilder()
+    .setName("payment")
+    .setDescription("Send the Payment Methods message to this channel (admin only)"),
 
   new SlashCommandBuilder()
     .setName("getscript")
@@ -519,6 +731,17 @@ const commands = [
   new SlashCommandBuilder()
     .setName("help")
     .setDescription("View the list of bot commands"),
+
+  new SlashCommandBuilder()
+    .setName("value")
+    .setDescription("Check the value of an item")
+    .addStringOption((option) =>
+      option
+        .setName("item")
+        .setDescription("Start typing an item name…")
+        .setRequired(true)
+        .setAutocomplete(true)
+    ),
 
   new SlashCommandBuilder()
     .setName("keyprem")
@@ -722,6 +945,7 @@ client.once("clientReady", () => {
   console.log(`Database: ${mongoose.connection.name}`);
   checkGiveaways();
   setInterval(checkGiveaways, 15 * 1000);
+  setInterval(loadValues, VALUES_REFRESH_MS);
 });
 
 client.on("interactionCreate", async (interaction) => {
@@ -746,6 +970,27 @@ client.on("interactionCreate", async (interaction) => {
           flags: MessageFlags.Ephemeral
         });
         return interaction.channel.send(buildPanelMessage());
+      }
+
+      // ---- /payment : admin sends the Payment Methods message to the channel ----
+      if (interaction.commandName === "payment") {
+        if (!isAdmin(interaction)) {
+          return interaction.reply({
+            content: "You don't have permission to use this command.",
+            flags: MessageFlags.Ephemeral
+          });
+        }
+        if (!interaction.channel) {
+          return interaction.reply({
+            content: "Channel not found.",
+            flags: MessageFlags.Ephemeral
+          });
+        }
+        await interaction.reply({
+          content: "Payment methods sent successfully.",
+          flags: MessageFlags.Ephemeral
+        });
+        return interaction.channel.send({ embeds: [buildPaymentEmbed()] });
       }
 
       if (interaction.commandName === "getscript") {
@@ -779,8 +1024,10 @@ client.on("interactionCreate", async (interaction) => {
           content: [
             "**BOKHUB BOT COMMANDS**",
             "`/panel` — Send the control panel (admin)",
+            "`/payment` — Send the payment methods message (admin)",
             "`/getscript` — Show the loader",
             "`/price` — View Premium prices",
+            "`/value` — Check an item's value (live search)",
             "`/reset` — Reset HWID",
             "`/help` — List of commands",
             "`/keyprem` — Generate a Premium key & give the role (admin)",
@@ -1430,6 +1677,14 @@ client.on("interactionCreate", async (interaction) => {
         });
       }
 
+      // ---- Panel: Payment button ----
+      if (interaction.customId === "panel_payment") {
+        return interaction.reply({
+          embeds: [buildPaymentEmbed()],
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
       if (interaction.customId === "panel_script") {
         const embed = new EmbedBuilder()
           .setColor(0x8b5cf6)
@@ -1528,6 +1783,97 @@ client.on("interactionCreate", async (interaction) => {
     } else {
       await interaction
         .reply({ content: message, flags: MessageFlags.Ephemeral })
+        .catch(() => {});
+    }
+  }
+});
+
+// ---- /value : autocomplete dropdown + command ----
+client.on("interactionCreate", async (interaction) => {
+  // Autocomplete (live search while typing)
+  if (interaction.isAutocomplete()) {
+    if (interaction.commandName !== "value") return;
+    try {
+      const focused = interaction.options.getFocused();
+
+      // If the cache is empty (e.g. failed at startup), try to reload for max 2 seconds
+      if (!valuesCache.items.length) {
+        await Promise.race([
+          loadValues(),
+          new Promise((resolve) => setTimeout(resolve, 2000))
+        ]);
+      }
+
+      let choices;
+      if (!valuesCache.items.length) {
+        choices = [
+          {
+            name: "Data belum termuat, coba lagi sebentar…",
+            value: NOT_LOADED_VALUE
+          }
+        ];
+      } else {
+        const results = searchValues(focused, 25);
+        choices = results.length
+          ? results.map((it) => ({
+              name: `${it.name} (${it.category})`.slice(0, 100),
+              value: String(it.id).slice(0, 100)
+            }))
+          : [
+              {
+                name: `Item "${focused}" tidak ditemukan`.slice(0, 100),
+                value: NOT_FOUND_VALUE
+              }
+            ];
+      }
+      await interaction.respond(choices);
+    } catch (err) {
+      if (err?.code !== 10062 && err?.code !== 40060) {
+        console.error(`[${INSTANCE}] Autocomplete error:`, err);
+      }
+    }
+    return;
+  }
+
+  // /value command
+  if (!interaction.isChatInputCommand() || interaction.commandName !== "value") {
+    return;
+  }
+  try {
+    const input = interaction.options.getString("item", true).trim();
+
+    if (input === NOT_FOUND_VALUE || input === NOT_LOADED_VALUE) {
+      return interaction.reply({
+        content:
+          input === NOT_FOUND_VALUE
+            ? "Item tidak ditemukan. Ketik nama item lalu pilih dari daftar autocomplete."
+            : "Data item belum termuat. Coba lagi sebentar.",
+        flags: MessageFlags.Ephemeral
+      });
+    }
+
+    await interaction.deferReply();
+    if (!valuesCache.items.length) await loadValues();
+
+    // Picked from the dropdown -> id. If typed manually, match by name / best search result.
+    const item =
+      valuesCache.byId.get(input) ||
+      valuesCache.items.find((i) => i._name === input.toLowerCase()) ||
+      searchValues(input, 1)[0];
+
+    if (!item) {
+      return interaction.editReply(`Item **${input}** tidak ditemukan.`);
+    }
+    return interaction.editReply({ embeds: [buildValueEmbed(item)] });
+  } catch (err) {
+    if (err?.code === 10062 || err?.code === 40060) return;
+    console.error(`[${INSTANCE}] /value error:`, err);
+    const msg = "Terjadi kesalahan saat mengambil data item.";
+    if (interaction.deferred || interaction.replied) {
+      await interaction.editReply(msg).catch(() => {});
+    } else {
+      await interaction
+        .reply({ content: msg, flags: MessageFlags.Ephemeral })
         .catch(() => {});
     }
   }
@@ -1674,6 +2020,7 @@ async function start() {
   await mongoose.connect(MONGODB_URI);
   console.log("MongoDB connected.");
   await registerCommands();
+  await loadValues(); // never throws; if it fails it is retried automatically
   await client.login(TOKEN);
 }
 
