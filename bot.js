@@ -63,7 +63,6 @@ const LIFETIME_DATE = new Date("2099-12-31T23:59:59.999Z");
 const keySchema = new mongoose.Schema(
   {
     keyString: { type: String, required: true, unique: true, trim: true },
-    // FIX: enum tanpa spasi agar cocok dengan "free"/"premium" yang dipakai bot & backend
     type: { type: String, enum: ["free", "premium"], default: "free" },
     source: {
       type: String,
@@ -572,6 +571,30 @@ const commands = [
     ),
 
   new SlashCommandBuilder()
+    .setName("addkey")
+    .setDescription("Link an existing key to a Discord member (admin only)")
+    .addUserOption((option) =>
+      option
+        .setName("user")
+        .setDescription("Member who will own the key")
+        .setRequired(true)
+    )
+    .addStringOption((option) =>
+      option
+        .setName("key")
+        .setDescription("The existing key (e.g. BOKHUB-PREM-...)")
+        .setRequired(true)
+    )
+    .addBooleanOption((option) =>
+      option
+        .setName("overwrite")
+        .setDescription(
+          "Replace the owner if the key is already linked to someone else"
+        )
+        .setRequired(false)
+    ),
+
+  new SlashCommandBuilder()
     .setName("giveaway")
     .setDescription("Start a key giveaway (admin only)")
     .addStringOption((option) =>
@@ -580,7 +603,6 @@ const commands = [
         .setDescription("Key type to give away")
         .setRequired(true)
         .addChoices(
-          // FIX: value tanpa spasi agar cocok dengan enum schema & pengecekan panel
           { name: "Premium Key", value: "premium" },
           { name: "Free Key", value: "free" }
         )
@@ -763,6 +785,7 @@ client.on("interactionCreate", async (interaction) => {
             "`/help` — List of commands",
             "`/keyprem` — Generate a Premium key & give the role (admin)",
             "`/freekey` — Generate a Free key, no role (admin)",
+            "`/addkey` — Link an existing key to a Discord member (admin)",
             "`/giveaway` — Start a key giveaway, key only, no role (admin)",
             "`/editkey` — View/edit a key: time, HWID limit, name (admin)",
             "`/infoprem` — List all Premium keys with owner, HWID & duration (admin)"
@@ -817,7 +840,7 @@ client.on("interactionCreate", async (interaction) => {
         });
         await keyDoc.save();
 
-        // /keyprem TETAP memberikan role langsung
+        // /keyprem tetap memberikan role langsung
         const roleResult = await grantPremiumRole(
           interaction.guild,
           target.id,
@@ -939,6 +962,83 @@ client.on("interactionCreate", async (interaction) => {
           dmSent
             ? "The key was sent via DM."
             : "The member's DMs are closed (or the target is a bot); send the key manually."
+        ].join("\n")
+      );
+    }
+
+    // ---- /addkey : tautkan key yang SUDAH ADA ke akun Discord (waktu/tipe/HWID tidak diubah) ----
+    if (
+      interaction.isChatInputCommand() &&
+      interaction.commandName === "addkey"
+    ) {
+      if (!isAdmin(interaction)) {
+        return interaction.reply({
+          content: "You don't have permission to use this command.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+      const target = interaction.options.getUser("user", true);
+      const keyInput = interaction.options.getString("key", true).trim();
+      const overwrite = interaction.options.getBoolean("overwrite") ?? false;
+
+      if (target.bot) {
+        return interaction.editReply("The target cannot be a bot.");
+      }
+
+      const doc = await Key.findOne({ keyString: keyInput });
+      if (!doc) return interaction.editReply("Key not found in the database.");
+      if (/^PENDING-/i.test(doc.keyString)) {
+        return interaction.editReply("That key is not finished generating yet.");
+      }
+
+      const newClientId = `discord:${target.id}`;
+      const currentOwnerId =
+        typeof doc.clientId === "string" && doc.clientId.startsWith("discord:")
+          ? doc.clientId.slice(8)
+          : null;
+
+      if (doc.clientId === newClientId) {
+        return interaction.editReply(`That key is already linked to ${target}.`);
+      }
+      if (currentOwnerId && !overwrite) {
+        return interaction.editReply(
+          `That key is already linked to <@${currentOwnerId}>. Use \`overwrite: True\` to move it to ${target}.`
+        );
+      }
+
+      // Hanya field pemilik yang diubah. Waktu, tipe, dan HWID TIDAK disentuh.
+      const updated = await Key.findByIdAndUpdate(
+        doc._id,
+        { $set: { clientId: newClientId, ownerName: target.username } },
+        { new: true }
+      );
+
+      const isLifetime = new Date(updated.expiresAt).getFullYear() >= 2099;
+      const expUnix = Math.floor(new Date(updated.expiresAt).getTime() / 1000);
+      const expired = new Date(updated.expiresAt).getTime() <= Date.now();
+      const used = new Set([
+        ...(updated.hwids || []),
+        ...(updated.hwid ? [updated.hwid] : [])
+      ]).size;
+
+      console.log(
+        `[${INSTANCE}] Key ${updated.keyString} linked to ${target.username}`
+      );
+
+      return interaction.editReply(
+        [
+          `Key linked to ${target}.`,
+          `Key: \`${updated.keyString}\``,
+          `Type: **${typeLabel(updated.type)}**`,
+          `Expires: ${
+            isLifetime
+              ? "**Never (Lifetime)**"
+              : `<t:${expUnix}:F> (<t:${expUnix}:R>)${expired ? " — **expired**" : ""}`
+          }`,
+          `HWID: **${used}/${formatDevices(updated.maxDevices ?? 1)}** devices`,
+          "Time and HWID were not changed."
         ].join("\n")
       );
     }
@@ -1123,6 +1223,7 @@ client.on("interactionCreate", async (interaction) => {
         set.hwid = null;
         set.hwids = [];
         set.hwidSeen = [];
+        set.hwidSwaps = [];
         set.hwidResetAt = new Date();
         inc.hwidResetCount = 1;
         changes.push("Devices: **reset** (all linked devices cleared)");
@@ -1134,6 +1235,9 @@ client.on("interactionCreate", async (interaction) => {
           return interaction.editReply(
             "Invalid name. Use 4–64 characters: letters, numbers, `-` and `_` only."
           );
+        }
+        if (/^PENDING-/i.test(newName)) {
+          return interaction.editReply("Key name cannot start with `PENDING-`.");
         }
         if (newName !== doc.keyString) {
           const taken = await Key.exists({ keyString: newName });
@@ -1392,11 +1496,10 @@ client.on("interactionCreate", async (interaction) => {
               : k.expiresAt
               ? `<t:${Math.floor(new Date(k.expiresAt).getTime() / 1000)}:R>`
               : "Unknown";
-          const usedDevices = Array.isArray(k.hwids)
-            ? k.hwids.length
-            : k.hwid
-            ? 1
-            : 0;
+          const usedDevices = new Set([
+            ...(k.hwids || []),
+            ...(k.hwid ? [k.hwid] : [])
+          ]).size;
           return `• \`${k.keyString}\` (${k.type}) — Exp: ${expText} — HWID: ${usedDevices}/${formatDevices(
             k.maxDevices ?? 1
           )}`;
@@ -1413,7 +1516,7 @@ client.on("interactionCreate", async (interaction) => {
     // or this instance replied later than Discord's 3 second limit.
     if (error?.code === 10062 || error?.code === 40060) {
       console.warn(
-        `[${INSTANCE}] Interaction ${interaction.commandName || interaction.customId} failed (code ${error.code}).` +
+        `[${INSTANCE}] Interaction ${interaction.commandName || interaction.customId} failed (code ${error.code}). ` +
           "Check that only ONE bot instance is running with this token."
       );
       return;
@@ -1467,7 +1570,7 @@ async function endGiveaway(g) {
         target: user
       });
 
-      // FIX: Giveaway TIDAK memberikan role Premium — pemenang hanya dapat key via DM.
+      // Giveaway TIDAK memberikan role Premium — pemenang hanya dapat key via DM.
       // Role hanya diberikan lewat /keyprem atau tombol "Get Role" di panel.
 
       try {
